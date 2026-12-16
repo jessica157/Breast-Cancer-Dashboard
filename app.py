@@ -235,6 +235,15 @@ button, input, select, textarea {{
     box-shadow: none;
     transition: background-color .25s ease, border-color .25s ease, transform .25s ease;
 }}
+[data-testid="stSidebar"] [data-testid="stButton"] > button {{
+    display: flex !important;
+    justify-content: flex-start !important;
+}}
+[data-testid="stSidebar"] [data-testid="stButton"] > button > div {{
+    display: flex !important;
+    justify-content: flex-start !important;
+    width: 100%;
+}}
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"] {{
     background: transparent;
 }}
@@ -254,6 +263,7 @@ button, input, select, textarea {{
     color: #FFFFFF;
     font-size: 1rem;
     margin: 0;
+    width: 100%;
     text-align: left !important;
 }}
 [data-testid="stSidebar"] [data-testid="stBaseButton-primary"] p {{
