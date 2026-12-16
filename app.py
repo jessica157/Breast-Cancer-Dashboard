@@ -12,13 +12,8 @@ from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score,
 from sklearn.model_selection import train_test_split
 
 from selector import CorrelationSelector
-from clusterers import ClusterClassifier
 
-from sklearn.preprocessing import StandardScaler
-
-# ============================================================
 # Konfigurasi & tema
-# ============================================================
 st.set_page_config(
     page_title="Breast Cancer Diagnosis",
     page_icon="🎗️",
@@ -42,13 +37,10 @@ CLASS_COLORS = {"Benign": "#F48FB1", "Malignant": "#AD1457"}
 INPUT_COLOR = "#A14152"
 MODEL_COLORS = ["#5C0A2E", "#FF80AB", "#D81B60", "#FFB6C9", "#FF6F61", "#9C4A78"]
 
-
 st.markdown(
     f"""
 <style>
-/* ============================================================
-   GLOBAL FONT
-   ============================================================ */
+/* Global font */
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
 
 html, body, [class*="css"], .stMarkdown, .stText,
@@ -56,9 +48,7 @@ button, input, select, textarea {{
     font-family: 'Poppins', sans-serif;
 }}
 
-/* ============================================================
-   ANIMATION
-   ============================================================ */
+/* Animation */
 @keyframes fadeUp {{
     from {{
         opacity: 0;
@@ -70,9 +60,7 @@ button, input, select, textarea {{
     }}
 }}
 
-/* ============================================================
-   MAIN PAGE - HERO
-   ============================================================ */
+/* Main page - hero */
 .hero {{
     background: linear-gradient(
         120deg,
@@ -100,9 +88,7 @@ button, input, select, textarea {{
     font-size: 1rem;
 }}
 
-/* ============================================================
-   STATISTIC CARDS
-   ============================================================ */
+/* Statistic cards */
 .card {{
     background: white;
     border-radius: 16px;
@@ -131,9 +117,7 @@ button, input, select, textarea {{
     font-size: .78rem;
 }}
 
-/* ============================================================
-   PREDICTION RESULT
-   ============================================================ */
+/* Prediction result */
 .result {{
     border-radius: 18px;
     padding: 18px 22px;
@@ -154,9 +138,7 @@ button, input, select, textarea {{
     opacity: .95;
 }}
 
-/* ============================================================
-   NOTE / INTERPRETATION BOX
-   ============================================================ */
+/* Note / interpretation box */
 .note {{
     background: #FCE4EC;
     border-left: 5px solid {PINK};
@@ -166,9 +148,7 @@ button, input, select, textarea {{
     animation: fadeUp .6s ease-out both;
 }}
 
-/* ============================================================
-   SECTION TITLE
-   ============================================================ */
+/* Section title */
 .section-title {{
     color: {PINK_DARK};
     font-weight: 700;
@@ -176,9 +156,7 @@ button, input, select, textarea {{
     margin: 10px 0 4px 0;
 }}
 
-/* ============================================================
-   SIDEBAR - BURGUNDY THEME
-   ============================================================ */
+/* Sidebar - burgundy theme */
 [data-testid="stSidebar"] {{
     background: #762F4B;
 }}
@@ -195,9 +173,7 @@ button, input, select, textarea {{
     color: #FFFFFF;
 }}
 
-/* ============================================================
-   SIDEBAR BRAND
-   ============================================================ */
+/* Sidebar brand */
 .sidebar-brand {{
     display: flex;
     align-items: center;
@@ -237,9 +213,7 @@ button, input, select, textarea {{
     line-height: 1.4;
 }}
 
-/* ============================================================
-   SIDEBAR NAVIGATION HEADING
-   ============================================================ */
+/* Sidebar navigation heading */
 .nav-heading {{
     color: #DDB5C5;
     font-weight: 700;
@@ -285,9 +259,7 @@ button, input, select, textarea {{
     font-weight: 800;
 }}
 
-/* ============================================================
-   SIDEBAR DIVIDER
-   ============================================================ */
+/* Sidebar divider */
 [data-testid="stSidebar"] hr {{
     border-color: rgba(255, 255, 255, .2);
 }}
@@ -298,9 +270,7 @@ button, input, select, textarea {{
     font-size: .78rem;
 }}
 
-/* ============================================================
-   TABS
-   ============================================================ */
+/* Tabs */
 .stTabs [data-baseweb="tab"] {{
     font-weight: 600;
 }}
@@ -310,9 +280,7 @@ button, input, select, textarea {{
     unsafe_allow_html=True,
 )
 
-# ============================================================
 # Helper: grafik ECharts beranimasi
-# ============================================================
 def _json_default(o):
     if isinstance(o, (np.integer,)):
         return int(o)
@@ -321,7 +289,6 @@ def _json_default(o):
     if isinstance(o, np.ndarray):
         return o.tolist()
     raise TypeError(type(o))
-
 
 def base_option(**kwargs):
     """Pengaturan dasar semua grafik: font, animasi, latar transparan."""
@@ -338,7 +305,6 @@ def base_option(**kwargs):
     }
     opt.update(kwargs)
     return opt
-
 
 def echart(option, height=400, js=""):
     """Render grafik ECharts (animasi bawaan) di dalam Streamlit.
@@ -369,7 +335,6 @@ def echart(option, height=400, js=""):
 """
     components.html(html, height=height + 8)
 
-
 def card(label, value, sub=""):
     st.markdown(
         f'<div class="card"><div class="label">{label}</div>'
@@ -377,11 +342,9 @@ def card(label, value, sub=""):
         unsafe_allow_html=True,
     )
 
-
 def hero(title, subtitle):
     st.markdown(f'<div class="hero"><h1>{title}</h1><p>{subtitle}</p></div>',
                 unsafe_allow_html=True)
-
 
 def pretty(feat):
     """'concave points_worst' -> 'concave points (worst)'"""
@@ -390,10 +353,7 @@ def pretty(feat):
             return f"{feat[: -len(suffix)].replace('_', ' ')} ({suffix[1:]})"
     return feat
 
-
-# ============================================================
 # Load data & model
-# ============================================================
 @st.cache_data
 def load_data():
     df = pd.read_csv(DATA_PATH)
@@ -408,16 +368,13 @@ def load_data():
     )
     return raw, df, X, y, X_train, X_test, y_train, y_test
 
-
 @st.cache_resource
 def load_artifact():
     return joblib.load(MODEL_PATH)
 
-
 @st.cache_resource
 def load_results():
     return joblib.load(RESULTS_PATH) if RESULTS_PATH.exists() else None
-
 
 missing = [p.name for p in (DATA_PATH, MODEL_PATH) if not p.exists()]
 if missing:
@@ -456,16 +413,13 @@ if feat_stats is None or not set(features).issubset(feat_stats.index):
 OLD_ARTIFACT = "threshold" not in artifact
 HAS_SELECTOR = hasattr(model, "named_steps") and "selector" in model.named_steps
 
-
 def predict_malignant(data):
     """Probabilitas Malignant. Pipeline dengan selector menerima 30 kolom;
     model versi lama (tanpa selector) hanya menerima kolom fitur terpilih."""
     return model.predict_proba(data if HAS_SELECTOR else data[features])[:, 1]
 df_viz = df.assign(diagnosis=df["diagnosis"].map({0: "Benign", 1: "Malignant"}))
 
-# ============================================================
 # Sidebar & Navigasi
-# ============================================================
 NAV = {
     "Dataset": ":material/table_chart:",
     "Visualisasi": ":material/bar_chart:",
@@ -502,15 +456,10 @@ with st.sidebar:
     "Riska Dwisanti Anggari · 5003241089"
     )
     st.caption("Untuk edukasi dan penelitian, bukan diagnosis medis.")
-    
 
 page = st.session_state.page
 
-
-
-# ============================================================
 # Halaman 1: Dataset
-# ============================================================
 def page_dataset():
     hero("📁 Dataset",
          "Breast Cancer Wisconsin (Diagnostic): 569 sampel, 30 fitur morfologi inti sel "
@@ -586,9 +535,7 @@ def page_dataset():
             )
             echart(opt, height=330)
 
-# ============================================================
 # Halaman 2: Visualisasi
-# ============================================================
 def boxplot_stats(values):
     q1, med, q3 = np.percentile(values, [25, 50, 75])
     iqr = q3 - q1
@@ -596,7 +543,6 @@ def boxplot_stats(values):
     hi = values[values <= q3 + 1.5 * iqr].max()
     outliers = values[(values < lo) | (values > hi)]
     return [float(lo), float(q1), float(med), float(q3), float(hi)], outliers
-
 
 def page_visualisasi():
     hero("📊 Summary Statistics & Visualisasi",
@@ -771,10 +717,7 @@ option.series[0].animationDelay = (i) => (i % 31) * 25;
         )
         echart(opt, height=460, js="option.series.forEach(s => s.animationDelay = (i) => i * 3);")
 
-
-# ============================================================
 # Halaman 3: Model & Prediksi
-# ============================================================
 def section_feature_selection():
     all_features = X.columns.tolist()
     selected = list(features)
@@ -960,16 +903,13 @@ def slider_conf(feat):
         fmt = "%.1f"
     return lo, hi, span / 500, fmt
 
-
 def set_inputs(values):
     for f in features:
         lo, hi, _, _ = slider_conf(f)
         st.session_state[f"in_{f}"] = float(np.clip(values[f], lo, hi))
 
-
 def preset_mean():
     set_inputs(X_train[features].mean())
-
 
 def preset_class(code):
     pool = X_test.loc[y_test == code, features]
@@ -978,7 +918,6 @@ def preset_class(code):
         f"{'Malignant' if code == 1 else 'Benign'})."
     )
     set_inputs(pool.sample(1).iloc[0])
-
 
 def explain_contributions(x_full):
     """Kontribusi tiap fitur terhadap log-odds Malignant.
@@ -1003,7 +942,6 @@ def explain_contributions(x_full):
         x2[f] = X_train[f].mean()
         contrib[f] = base - logit(predict_malignant(x2)[0])
     return pd.Series(contrib), "perubahan log-odds jika fitur diganti nilai rata-rata"
-
 
 def section_prediction():
     if f"in_{features[0]}" not in st.session_state:
@@ -1194,10 +1132,7 @@ def page_model():
     with tab_pred:
         section_prediction()
 
-
-# ============================================================
 # Router
-# ============================================================
 if page.endswith("Dataset"):
     page_dataset()
 elif page.endswith("Visualisasi"):
