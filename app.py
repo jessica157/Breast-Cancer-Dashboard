@@ -1,11 +1,16 @@
 import json
+import os
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+from streamlit.errors import StreamlitSecretNotFoundError
 from scipy.stats import gaussian_kde
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score,
                              precision_score, recall_score, roc_auc_score, roc_curve)
@@ -36,6 +41,49 @@ MUTED = "#8C6A7A"
 CLASS_COLORS = {"Benign": "#F48FB1", "Malignant": "#AD1457"}
 INPUT_COLOR = "#A14152"
 MODEL_COLORS = ["#5C0A2E", "#FF80AB", "#D81B60", "#FFB6C9", "#FF6F61", "#9C4A78"]
+
+class DeepLTranslationError(RuntimeError):
+    """Raised when the DeepL API cannot return a translation."""
+
+
+@st.cache_data(ttl=86400, max_entries=2048, show_spinner=False)
+def _deepl_translate_batch(texts, api_key, with_html):
+    payload = {
+        "auth_key": api_key,
+        "text": texts,
+        "target_lang": "EN",
+    }
+    if with_html:
+        payload["tag_handling"] = "html"
+
+    request = Request(
+        "https://api-free.deepl.com/v2/translate",
+        data=urlencode(payload, doseq=True).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()
+        raise DeepLTranslationError(
+            f"DeepL returned HTTP {exc.code}: {detail or exc.reason}"
+        ) from exc
+    except URLError as exc:
+        raise DeepLTranslationError(f"Could not connect to DeepL: {exc.reason}") from exc
+    except (TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DeepLTranslationError(f"Could not read the DeepL response: {exc}") from exc
+
+    try:
+        translations = result["translations"]
+        translated = tuple(item["text"] for item in translations)
+    except (KeyError, IndexError, TypeError) as exc:
+        raise DeepLTranslationError("DeepL returned an unexpected response.") from exc
+    if len(translated) != len(texts) or not all(isinstance(item, str) for item in translated):
+        raise DeepLTranslationError("DeepL returned an invalid translation.")
+    return translated
+
 
 st.markdown(
     f"""
@@ -312,6 +360,102 @@ button, input, select, textarea {{
     unsafe_allow_html=True,
 )
 
+with st.sidebar:
+    selected_language = st.selectbox(
+        "Bahasa / Language",
+        ["Bahasa Indonesia", "English"],
+        key="app_language",
+    )
+
+LANGUAGE = "English" if selected_language == "English" else "Bahasa Indonesia"
+DEEPL_API_KEY = os.getenv("DEEPL_AUTH_KEY")
+if LANGUAGE == "English" and not DEEPL_API_KEY:
+    try:
+        DEEPL_API_KEY = st.secrets.get("DEEPL_AUTH_KEY")
+    except StreamlitSecretNotFoundError:
+        DEEPL_API_KEY = None
+
+if LANGUAGE == "English" and not DEEPL_API_KEY:
+    st.sidebar.error(
+        "Atur DEEPL_AUTH_KEY di .streamlit/secrets.toml untuk mengaktifkan terjemahan."
+    )
+    LANGUAGE = "Bahasa Indonesia"
+
+_PENDING_TRANSLATIONS = {}
+_TRANSLATION_CACHE = st.session_state.setdefault("_deepl_translation_cache", {})
+ENGLISH_TERMS = {
+    "Accuracy", "All", "Benign", "Boxplot", "Dataset", "Density", "F1-Score",
+    "Feature", "FPR", "Malignant", "Mean", "Precision", "Random", "Recall",
+    "Removed", "ROC-AUC", "ROC Curve", "Selected", "Standard Error", "Status",
+    "TPR", "Train", "Worst",
+}
+
+
+def translate(text, *, with_html=False):
+    if (
+        LANGUAGE != "English"
+        or not DEEPL_API_KEY
+        or not text
+        or text in ENGLISH_TERMS
+        or ("_" in text and " " not in text)
+    ):
+        return text
+    cache_key = (text, with_html)
+    if cache_key in _TRANSLATION_CACHE:
+        return _TRANSLATION_CACHE[cache_key]
+    _PENDING_TRANSLATIONS[cache_key] = None
+    return text
+
+
+def localized_markdown(body, **kwargs):
+    return st.markdown(
+        translate(body, with_html=kwargs.get("unsafe_allow_html", False)),
+        **kwargs,
+    )
+
+
+def localized_caption(body, **kwargs):
+    return st.caption(translate(body), **kwargs)
+
+
+def localize_chart_option(value, key=None):
+    if isinstance(value, dict):
+        return {name: localize_chart_option(item, name) for name, item in value.items()}
+    if key in {"name", "text"} and isinstance(value, str):
+        return translate(value)
+    if key == "data" and isinstance(value, list) and all(
+        isinstance(item, str) for item in value
+    ):
+        return [translate(item) for item in value]
+    if isinstance(value, list):
+        return [localize_chart_option(item) for item in value]
+    return value
+
+
+def translate_pending_texts():
+    if LANGUAGE != "English" or not DEEPL_API_KEY or not _PENDING_TRANSLATIONS:
+        return
+
+    translated_cache = {}
+    try:
+        with st.spinner("Translating dashboard text..."):
+            for with_html in (False, True):
+                keys = [key for key in _PENDING_TRANSLATIONS if key[1] == with_html]
+                for start in range(0, len(keys), 50):
+                    batch_keys = keys[start:start + 50]
+                    texts = tuple(text for text, _ in batch_keys)
+                    translations = _deepl_translate_batch(texts, DEEPL_API_KEY, with_html)
+                    translated_cache.update(zip(batch_keys, translations))
+    except DeepLTranslationError as exc:
+        st.error(
+            "DeepL translation failed; untranslated text remains in Indonesian. "
+            f"Details: {exc}"
+        )
+        return
+
+    _TRANSLATION_CACHE.update(translated_cache)
+    st.rerun()
+
 # Helper: grafik ECharts beranimasi
 def _json_default(o):
     if isinstance(o, (np.integer,)):
@@ -341,7 +485,7 @@ def base_option(**kwargs):
 def echart(option, height=400, js=""):
     """Render grafik ECharts (animasi bawaan) di dalam Streamlit.
     `js` = kode JavaScript tambahan untuk memodifikasi `option` (mis. formatter)."""
-    opt_json = json.dumps(option, default=_json_default)
+    opt_json = json.dumps(localize_chart_option(option), default=_json_default)
     html = f"""
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet">
 <div id="chart" style="width:100%;height:{height}px;"></div>
@@ -369,14 +513,17 @@ def echart(option, height=400, js=""):
 
 def card(label, value, sub=""):
     st.markdown(
-        f'<div class="card"><div class="label">{label}</div>'
-        f'<div class="value">{value}</div><div class="sub">{sub}</div></div>',
+        f'<div class="card"><div class="label">{translate(label)}</div>'
+        f'<div class="value">{value}</div><div class="sub">{translate(sub)}</div></div>',
         unsafe_allow_html=True,
     )
 
 def hero(title, subtitle):
-    st.markdown(f'<div class="hero"><h1>{title}</h1><p>{subtitle}</p></div>',
-                unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="hero"><h1>{translate(title, with_html=True)}</h1>'
+        f'<p>{translate(subtitle, with_html=True)}</p></div>',
+        unsafe_allow_html=True,
+    )
 
 def pretty(feat):
     """'concave points_worst' -> 'concave points (worst)'"""
@@ -410,7 +557,7 @@ def load_results():
 
 missing = [p.name for p in (DATA_PATH, MODEL_PATH) if not p.exists()]
 if missing:
-    st.error(f"File berikut tidak ditemukan di folder aplikasi: {', '.join(missing)}")
+    st.error(translate(f"File berikut tidak ditemukan di folder aplikasi: {', '.join(missing)}"))
     st.stop()
 
 raw_df, df, X, y, X_train, X_test, y_train, y_test = load_data()
@@ -465,7 +612,7 @@ def set_page(key):
     st.session_state.page = key
 
 with st.sidebar:
-    st.markdown(
+    localized_markdown(
         '<div class="sidebar-brand"><div class="logo">🎀</div><div class="brand-text">'
         '<h3>BreastCare Analytics</h3>'
         '<p>Interactive Breast Cancer Classification Dashboard</p></div></div>'
@@ -474,12 +621,12 @@ with st.sidebar:
     )
     for key, icon in NAV.items():
         st.button(
-            key, icon=icon, key=f"nav_{key}", width="stretch",
+            translate(key), icon=icon, key=f"nav_{key}", width="stretch",
             type="primary" if st.session_state.page == key else "secondary",
             on_click=set_page, args=(key,),
         )
 
-    st.markdown(
+    localized_markdown(
         '<div class="ai-declaration"><strong>DEKLARASI AI</strong>'
         '<p>Pengembangan dashboard ini menggunakan bantuan AI, khususnya untuk debugging '
         'dan mempercantik tampilan website. Ide dasar dan analisis dikerjakan oleh manusia. '
@@ -489,14 +636,14 @@ with st.sidebar:
     )
 
     st.divider()
-    st.caption("Final Project Data Mining")
-    st.caption("Dibuat oleh kelompok 8")
+    localized_caption("Final Project Data Mining")
+    localized_caption("Dibuat oleh kelompok 8")
     st.caption(
     "Darren Dhammika Rusli · 5003241053  \n"
     "Jessica · 5003241066  \n"
     "Riska Dwisanti Anggari · 5003241089"
     )
-    st.caption("Untuk edukasi dan penelitian, bukan diagnosis medis.")
+    localized_caption("Untuk edukasi dan penelitian, bukan diagnosis medis.")
 
 page = st.session_state.page
 
@@ -516,27 +663,35 @@ def page_dataset():
     with cols[5]: card("Duplikat", f"{int(raw_df.duplicated().sum())}", "baris")
 
     st.write("")
-    tab1, tab2, tab3= st.tabs(
-        ["🗂️ Data", "🧮 Statistik Deskriptif", "🧹 Preprocessing"]
+    tab1, tab2, tab3 = st.tabs(
+        [translate(label) for label in ["🗂️ Data", "🧮 Statistik Deskriptif", "🧹 Preprocessing"]]
     )
 
     with tab1:
         c1, c2 = st.columns([1, 2])
         with c1:
-            diag = st.multiselect("Filter diagnosis", ["B", "M"], default=["B", "M"],
-                                  format_func=lambda v: "Benign (B)" if v == "B" else "Malignant (M)")
+            diag = st.multiselect(
+                translate("Filter diagnosis"), ["B", "M"], default=["B", "M"],
+                format_func=lambda v: translate("Benign (B)" if v == "B" else "Malignant (M)"),
+            )
         with c2:
-            group = st.radio("Kelompok kolom", ["Semua", "_mean", "_se", "_worst"], horizontal=True)
+            group = st.radio(
+                translate("Kelompok kolom"), ["Semua", "_mean", "_se", "_worst"],
+                horizontal=True,
+                format_func=lambda v: translate({
+                    "Semua": "All", "_mean": "Mean", "_se": "Standard Error", "_worst": "Worst",
+                }[v]),
+            )
         shown = raw_df[raw_df["diagnosis"].isin(diag)]
         if group != "Semua":
             shown = shown[["id", "diagnosis"] + [c for c in X.columns if c.endswith(group)]]
         st.dataframe(shown, height=420)
-        st.caption(f"Menampilkan {len(shown)} baris × {shown.shape[1]} kolom")
-        st.download_button("⬇️ Unduh data (CSV)", shown.to_csv(index=False).encode(),
+        localized_caption(f"Menampilkan {len(shown)} baris × {shown.shape[1]} kolom")
+        st.download_button(translate("⬇️ Unduh data (CSV)"), shown.to_csv(index=False).encode(),
                            "breast-cancer-filtered.csv", "text/csv")
 
     with tab2:
-        by_class = st.toggle("Pisahkan per diagnosis", value=False)
+        by_class = st.toggle(translate("Pisahkan per diagnosis"), value=False)
         if by_class:
             desc = df_viz.groupby("diagnosis")[X.columns].agg(["mean", "std"]).T.unstack()
             desc.columns = [f"{a} {b}" for a, b in desc.columns]
@@ -547,8 +702,8 @@ def page_dataset():
     with tab3:
         c1, c2 = st.columns([1.1, 1])
         with c1:
-            st.markdown('<div class="section-title">Langkah preprocessing</div>', unsafe_allow_html=True)
-            st.markdown(
+            localized_markdown('<div class="section-title">Langkah preprocessing</div>', unsafe_allow_html=True)
+            localized_markdown(
                 "1. **Cek kualitas data**: tidak ada missing value maupun duplikat.\n"
                 "2. **Hapus kolom `id`**: hanya identitas pasien, tidak informatif.\n"
                 "3. **Encode label**: `M` → 1 (Malignant), `B` → 0 (Benign).\n"
@@ -589,8 +744,10 @@ def page_visualisasi():
     hero("📊 Summary Statistics & Visualisasi",
          "Eksplorasi distribusi kelas, perbedaan fitur antar diagnosis, dan hubungan antar fitur.")
 
-    tabs = st.tabs(["🍩 Distribusi Diagnosis", "📏 Rata-rata Fitur", "🔔 Distribusi Fitur",
-                    "🔥 Korelasi", "✨ Scatter"])
+    tabs = st.tabs([translate(label) for label in [
+        "🍩 Distribusi Diagnosis", "📏 Rata-rata Fitur", "🔔 Distribusi Fitur",
+        "🔥 Korelasi", "✨ Scatter",
+    ]])
 
     # --- Donut
     with tabs[0]:
@@ -616,14 +773,19 @@ def page_visualisasi():
             st.write("")
             card("Malignant", f"{counts['Malignant']}", f"{counts['Malignant'] / counts.sum():.1%} dari data")
             st.write("")
-            st.markdown(
+            localized_markdown(
                 '<div class="note">Data <b>sedikit tidak seimbang</b> (≈ 63 : 37). Karena itu evaluasi '
                 "tidak cukup memakai accuracy saja, tetapi juga recall, F1-score, balanced accuracy, "
                 "dan ROC-AUC.</div>", unsafe_allow_html=True)
 
     # --- Z-score bar
     with tabs[1]:
-        grp = st.radio("Kelompok fitur", ["_mean", "_se", "_worst"], horizontal=True, key="zgrp")
+        grp = st.radio(
+            translate("Kelompok fitur"), ["_mean", "_se", "_worst"], horizontal=True, key="zgrp",
+            format_func=lambda v: translate({
+                "_mean": "Mean", "_se": "Standard Error", "_worst": "Worst",
+            }[v]),
+        )
         cols = [c for c in X.columns if c.endswith(grp)]
         z = (X[cols] - X[cols].mean()) / X[cols].std()
         zm = z.assign(diagnosis=df_viz["diagnosis"]).groupby("diagnosis").mean().T
@@ -643,7 +805,7 @@ def page_visualisasi():
         )
         echart(opt, height=460, js="option.animationDelay = (i) => i * 60;")
         top3 = zm["Malignant"].sort_values(ascending=False).index[:3]
-        st.markdown(
+        localized_markdown(
             f'<div class="note">Fitur yang paling membedakan kelas pada kelompok <b>{grp}</b>: '
             f'{", ".join(f"<b>{t.replace(grp, "")}</b>" for t in top3)}. Nilai 0 = rata-rata keseluruhan; '
             "tumor Malignant cenderung berada jauh di atas rata-rata.</div>",
@@ -652,7 +814,7 @@ def page_visualisasi():
     # --- KDE + boxplot
     with tabs[2]:
         corr_t = X.corrwith(y).abs().sort_values(ascending=False)
-        feat = st.selectbox("Pilih fitur (diurutkan dari korelasi tertinggi dengan diagnosis)",
+        feat = st.selectbox(translate("Pilih fitur (diurutkan dari korelasi tertinggi dengan diagnosis)"),
                             corr_t.index.tolist(),
                             format_func=lambda f: f"{pretty(f)}  ·  |r| = {corr_t[f]:.2f}")
         c1, c2 = st.columns([1.5, 1])
@@ -699,7 +861,7 @@ def page_visualisasi():
             echart(opt, height=380)
         mb = X.loc[y == 0, feat].median()
         mm = X.loc[y == 1, feat].median()
-        st.markdown(
+        localized_markdown(
             f'<div class="note">Median <b>{pretty(feat)}</b>: Benign = <b>{mb:.4g}</b>, '
             f"Malignant = <b>{mm:.4g}</b>. Semakin kecil tumpang tindih kedua kurva, "
             "semakin kuat fitur ini membedakan diagnosis.</div>", unsafe_allow_html=True)
@@ -728,7 +890,7 @@ option.tooltip.formatter = (p) => option.xAxis.data[p.value[0]] + ' × ' +
 option.series[0].animationDelay = (i) => (i % 31) * 25;
 """
         echart(opt, height=760, js=js)
-        st.markdown(
+        localized_markdown(
             '<div class="note">Banyak fitur saling berkorelasi sangat tinggi (|r| > 0.9), misalnya '
             "<b>radius</b>, <b>perimeter</b>, dan <b>area</b>, yang menandakan <b>multikolinearitas</b>. "
             "Arahkan kursor ke kotak untuk melihat nilai korelasinya.</div>", unsafe_allow_html=True)
@@ -737,8 +899,14 @@ option.series[0].animationDelay = (i) => (i % 31) * 25;
     with tabs[4]:
         cols_all = X.columns.tolist()
         c1, c2 = st.columns(2)
-        fx = c1.selectbox("Sumbu X", cols_all, index=cols_all.index("radius_mean"), format_func=pretty)
-        fy = c2.selectbox("Sumbu Y", cols_all, index=cols_all.index("area_mean"), format_func=pretty)
+        fx = c1.selectbox(
+            translate("Sumbu X"), cols_all, index=cols_all.index("radius_mean"),
+            format_func=pretty,
+        )
+        fy = c2.selectbox(
+            translate("Sumbu Y"), cols_all, index=cols_all.index("area_mean"),
+            format_func=pretty,
+        )
         series = []
         for cls, code in [("Benign", 0), ("Malignant", 1)]:
             sub = X.loc[y == code, [fx, fy]]
@@ -764,7 +932,9 @@ def section_feature_selection():
     selected = list(features)
     removed = [f for f in all_features if f not in selected]
     reduction = len(removed) / len(all_features) * 100 if all_features else 0
-    title = lambda t: st.markdown(f'<div class="section-title">{t}</div>', unsafe_allow_html=True)  # noqa: E731
+    title = lambda t: localized_markdown(
+        f'<div class="section-title">{t}</div>', unsafe_allow_html=True
+    )  # noqa: E731
 
     title("🧩 Hasil Feature Selection")
     c1, c2, c3 = st.columns(3)
@@ -776,12 +946,12 @@ def section_feature_selection():
     title("Fitur yang dipertahankan")
     st.dataframe(pd.DataFrame({"Feature": selected, "Status": "Selected"}),
                  use_container_width=True, hide_index=True)
-    with st.expander("Lihat fitur yang dieliminasi"):
+    with st.expander(translate("Lihat fitur yang dieliminasi")):
         if removed:
             st.dataframe(pd.DataFrame({"Feature": removed, "Status": "Removed"}),
                          use_container_width=True, hide_index=True)
         else:
-            st.info("Tidak ada fitur yang dieliminasi.")
+            st.info(translate("Tidak ada fitur yang dieliminasi."))
 
     title("Perbandingan jumlah fitur")
     echart(base_option(
@@ -805,7 +975,7 @@ def section_feature_selection():
                  "label": {"show": True, "position": "right"}}],
     ), height=max(400, len(selected) * 35))
 
-    st.markdown(
+    localized_markdown(
         f'<div class="note"><b>Interpretasi:</b> Dari {len(all_features)} fitur awal, model '
         f"mempertahankan {len(selected)} fitur dan mengeliminasi {len(removed)} fitur "
         f"(reduksi {reduction:.2f}%). Fitur yang dipertahankan dipakai sebagai prediktor "
@@ -834,8 +1004,8 @@ def section_performance():
     cm_tuned = confusion_matrix(y_test, pred_tuned)
     tn, fp, fn, tp = cm_tuned.ravel()
 
-    st.markdown(f'<div class="section-title">🏆 Model terbaik: {model_name} '
-                f"(threshold {threshold:.2f})</div>", unsafe_allow_html=True)
+    localized_markdown(f'<div class="section-title">🏆 Model terbaik: {model_name} '
+                       f"(threshold {threshold:.2f})</div>", unsafe_allow_html=True)
     cols = st.columns(5)
     with cols[0]: card("Accuracy", f"{accuracy_score(y_test, pred_tuned):.3f}", "data test")
     with cols[1]: card("Recall (Malignant)", f"{recall_score(y_test, pred_tuned):.3f}", f"False negative: {fn}")
@@ -845,8 +1015,10 @@ def section_performance():
     st.write("")
 
     if results is None:
-        st.info("File `model_results.pkl` tidak ditemukan, sehingga perbandingan antar model tidak "
-                "ditampilkan. Jalankan sel tambahan di notebook untuk membuatnya.")
+        st.info(translate(
+            "File `model_results.pkl` tidak ditemukan, sehingga perbandingan antar model tidak "
+            "ditampilkan. Jalankan sel tambahan di notebook untuk membuatnya."
+        ))
         c1, c2 = st.columns(2)
         with c1:
             confusion_chart(cm_tuned.tolist(), f"Confusion Matrix (threshold {threshold:.2f})")
@@ -862,12 +1034,18 @@ def section_performance():
             echart(opt, height=300)
         return
 
-    t1, t2, t3 = st.tabs(["📊 Perbandingan Model", "📈 ROC Curve", "🧩 Confusion Matrix"])
+    t1, t2, t3 = st.tabs([
+        translate(label) for label in ["📊 Perbandingan Model", "📈 ROC Curve", "🧩 Confusion Matrix"]
+    ])
 
     with t1:
         metric_map = {"accuracy": "Accuracy", "precision": "Precision", "recall": "Recall",
                       "f1": "F1-Score", "roc_auc": "ROC-AUC"}
-        src = st.radio("Sumber skor", ["Cross-validation (5-fold × 10)", "Data test"], horizontal=True)
+        src = st.radio(
+            translate("Sumber skor"),
+            [translate("Cross-validation (5-fold × 10)"), translate("Data test")],
+            horizontal=True,
+        )
         if src.startswith("Cross"):
             table = results["cv_mean"].rename(columns=metric_map)
             std = results["cv_std"].rename(columns=metric_map)
@@ -893,7 +1071,7 @@ def section_performance():
         if std is not None:
             shown = table[metrics].round(4).astype(str) + " ± " + std[metrics].round(4).astype(str)
         st.dataframe(shown)
-        st.markdown(
+        localized_markdown(
             f'<div class="note">Model terbaik dipilih berdasarkan <b>F1 cross-validation</b> (bukan data test) '
             f"agar pemilihan model tidak bias. <b>{results.get('best_name', model_name)}</b> memberikan F1-CV tertinggi; "
             "data test hanya dipakai untuk melaporkan performa akhir.</div>", unsafe_allow_html=True)
@@ -927,8 +1105,8 @@ def section_performance():
                 with col:
                     title = ("🏆 " if name == model_name else "") + name
                     confusion_chart(results["confusion"][name], title, height=280)
-        st.caption("Semua confusion matrix dihitung pada data test dengan threshold 0.50. "
-                   "🏆 menandai model terbaik.")
+        localized_caption("Semua confusion matrix dihitung pada data test dengan threshold 0.50. "
+                          "🏆 menandai model terbaik.")
 
 # ---------- Prediksi ----------
 def slider_conf(feat):
@@ -988,25 +1166,28 @@ def section_prediction():
     if f"in_{features[0]}" not in st.session_state:
         preset_mean()
 
-    st.markdown('<div class="section-title">🎚️ Atur nilai fitur</div>', unsafe_allow_html=True)
-    st.caption(f"Slider hanya untuk {len(features)} fitur hasil feature selection. "
-               "Rentang slider = nilai minimum–maksimum pada data train.")
+    localized_markdown('<div class="section-title">🎚️ Atur nilai fitur</div>', unsafe_allow_html=True)
+    localized_caption(f"Slider hanya untuk {len(features)} fitur hasil feature selection. "
+                      "Rentang slider = nilai minimum–maksimum pada data train.")
     b1, b2, b3, _ = st.columns([1, 1, 1, 2])
-    b1.button("↺ Rata-rata data", on_click=preset_mean)
-    b2.button("🌸 Contoh Benign", on_click=preset_class, args=(0,))
-    b3.button("🔴 Contoh Malignant", on_click=preset_class, args=(1,))
+    b1.button(translate("↺ Rata-rata data"), on_click=preset_mean)
+    b2.button(translate("🌸 Contoh Benign"), on_click=preset_class, args=(0,))
+    b3.button(translate("🔴 Contoh Malignant"), on_click=preset_class, args=(1,))
     if st.session_state.get("preset_note"):
-        st.caption(st.session_state.pop("preset_note"))
+        localized_caption(st.session_state.pop("preset_note"))
 
     groups = {"Mean": "_mean", "Standard Error": "_se", "Worst": "_worst"}
-    tabs = st.tabs([f"{g} ({sum(f.endswith(s) for f in features)})" for g, s in groups.items()])
+    tabs = st.tabs([
+        translate(f"{g} ({sum(f.endswith(s) for f in features)})")
+        for g, s in groups.items()
+    ])
     for tab, suffix in zip(tabs, groups.values()):
         with tab:
             feats = [f for f in features if f.endswith(suffix)]
             cols = st.columns(3)
             for i, f in enumerate(feats):
                 lo, hi, step, fmt = slider_conf(f)
-                cols[i % 3].slider(pretty(f), min_value=lo, max_value=hi, step=step,
+                cols[i % 3].slider(translate(pretty(f)), min_value=lo, max_value=hi, step=step,
                                    format=fmt, key=f"in_{f}")
 
     # ---- prediksi
@@ -1017,7 +1198,7 @@ def section_prediction():
     label = "Malignant" if p_mal >= threshold else "Benign"
 
     st.divider()
-    st.markdown('<div class="section-title">🔮 Hasil prediksi</div>', unsafe_allow_html=True)
+    localized_markdown('<div class="section-title">🔮 Hasil prediksi</div>', unsafe_allow_html=True)
     c1, c2 = st.columns([1, 1.35])
 
     with c1:
@@ -1025,9 +1206,11 @@ def section_prediction():
         icon = "⚠️" if label == "Malignant" else "🌸"
         st.markdown(
             f'<div class="result" style="background: linear-gradient(120deg, {color}, {color}CC);">'
-            f"<p>Prediksi diagnosis</p><h2>{icon} {label}</h2>"
-            f"<p>P(Malignant) = <b>{p_mal:.1%}</b> · P(Benign) = <b>{1 - p_mal:.1%}</b></p></div>",
-            unsafe_allow_html=True)
+            f"<p>{translate('Prediksi diagnosis')}</p><h2>{icon} {label}</h2>"
+            f"<p>{translate('P(Malignant)')} = <b>{p_mal:.1%}</b> · "
+            f"{translate('P(Benign)')} = <b>{1 - p_mal:.1%}</b></p></div>",
+            unsafe_allow_html=True,
+        )
         gauge = base_option(
             series=[{
                 "type": "gauge", "min": 0, "max": 100, "startAngle": 200, "endAngle": -20,
@@ -1046,15 +1229,22 @@ def section_prediction():
             animationDuration=1800, animationEasing="elasticOut",
         )
         echart(gauge, height=300)
-        st.caption(f"Bagian merah tua pada gauge = zona Malignant (≥ {threshold:.0%}, threshold hasil tuning).")
+        localized_caption(
+            f"Bagian merah tua pada gauge = zona Malignant (≥ {threshold:.0%}, threshold hasil tuning)."
+        )
 
     with c2:
-        radar_group = st.radio("Fitur pada radar", ["_mean", "_se", "_worst", "Semua"],
-                               horizontal=True, key="radar_group")
+        radar_group = st.radio(
+            translate("Fitur pada radar"), ["_mean", "_se", "_worst", "Semua"],
+            horizontal=True, key="radar_group",
+            format_func=lambda value: translate({
+                "_mean": "Mean", "_se": "Standard Error", "_worst": "Worst", "Semua": "All",
+            }[value]),
+        )
         all_grouped = [f for s in ("_mean", "_se", "_worst") for f in features if f.endswith(s)]
         rfeats = [f for f in features if f.endswith(radar_group)] if radar_group != "Semua" else all_grouped
         if len(rfeats) < 3:  # radar butuh minimal 3 sumbu
-            st.caption("Kelompok ini punya < 3 fitur, jadi radar menampilkan semua fitur.")
+            localized_caption("Kelompok ini punya < 3 fitur, jadi radar menampilkan semua fitur.")
             rfeats, radar_group = all_grouped, "Semua"
         lo = feat_stats.loc[rfeats, "min"].astype(float)
         hi = feat_stats.loc[rfeats, "max"].astype(float)
@@ -1090,11 +1280,11 @@ def section_prediction():
             animationDuration=1600, animationEasing="backOut",
         )
         echart(radar, height=470)
-        st.caption("Nilai dinormalisasi 0–1 (min–max data train) agar semua fitur sebanding.")
+        localized_caption("Nilai dinormalisasi 0–1 (min–max data train) agar semua fitur sebanding.")
 
     # ---- interpretasi
     st.divider()
-    st.markdown('<div class="section-title">💡 Interpretasi</div>', unsafe_allow_html=True)
+    localized_markdown('<div class="section-title">💡 Interpretasi</div>', unsafe_allow_html=True)
     contrib, method = explain_contributions(x_full)
     top = contrib.reindex(contrib.abs().sort_values(ascending=False).index)[:10][::-1]
 
@@ -1112,26 +1302,35 @@ def section_prediction():
         up = contrib[contrib > 0].sort_values(ascending=False).index[:3]
         down = contrib[contrib < 0].sort_values().index[:3]
         if label == "Malignant":
-            verdict = (f"Probabilitas Malignant sebesar <b>{p_mal:.1%}</b> berada <b>di atas</b> threshold "
-                       f"{threshold:.2f}, sehingga sampel diklasifikasikan sebagai <b>Malignant (ganas)</b>.")
+            position = translate("berada di atas threshold")
         else:
-            verdict = (f"Probabilitas Malignant sebesar <b>{p_mal:.1%}</b> berada <b>di bawah</b> threshold "
-                       f"{threshold:.2f}, sehingga sampel diklasifikasikan sebagai <b>Benign (jinak)</b>.")
+            position = translate("berada di bawah threshold")
+        verdict = (
+            f"{translate('Probabilitas Malignant sebesar')} <b>{p_mal:.1%}</b> "
+            f"<b>{position}</b> <b>{threshold:.2f}</b>, "
+            f"{translate('sehingga sampel diklasifikasikan sebagai')} <b>{label}</b>."
+        )
         if abs(p_mal - threshold) < 0.15:
-            confidence = ("Probabilitasnya <b>dekat dengan threshold</b>, jadi prediksi ini kurang yakin "
-                          "dan sebaiknya dikonfirmasi dengan pemeriksaan lanjutan.")
+            confidence = translate(
+                "Probabilitasnya dekat dengan threshold, jadi prediksi ini kurang yakin "
+                "dan sebaiknya dikonfirmasi dengan pemeriksaan lanjutan."
+            )
         else:
-            confidence = "Probabilitasnya <b>jauh dari threshold</b>, jadi model cukup yakin dengan prediksi ini."
+            confidence = translate(
+                "Probabilitasnya jauh dari threshold, jadi model cukup yakin dengan prediksi ini."
+            )
         up_txt = ", ".join(f"<b>{pretty(f)}</b>" for f in up) or "tidak ada"
         down_txt = ", ".join(f"<b>{pretty(f)}</b>" for f in down) or "tidak ada"
         st.markdown(
             f'<div class="note"><p>{verdict}</p><p>{confidence}</p>'
-            f"<p>Pada radar, profil input <b>lebih mirip rata-rata {closer}</b> "
-            f"(jarak ke Benign = {d_b:.2f}, ke Malignant = {d_m:.2f}).</p>"
-            f"<p>Fitur yang paling <b>mendorong ke Malignant</b>: {up_txt}.<br>"
-            f"Fitur yang paling <b>mendorong ke Benign</b>: {down_txt}.</p></div>",
-            unsafe_allow_html=True)
-        st.caption("⚕️ Aplikasi ini untuk tujuan edukasi, bukan pengganti diagnosis dokter.")
+            f"<p>{translate('Pada radar, profil input lebih mirip rata-rata')} <b>{closer}</b> "
+            f"({translate('jarak ke Benign')} = {d_b:.2f}, "
+            f"{translate('ke Malignant')} = {d_m:.2f}).</p>"
+            f"<p>{translate('Fitur yang paling mendorong ke Malignant')}: {up_txt}.<br>"
+            f"{translate('Fitur yang paling mendorong ke Benign')}: {down_txt}.</p></div>",
+            unsafe_allow_html=True,
+        )
+        localized_caption("⚕️ Aplikasi ini untuk tujuan edukasi, bukan pengganti diagnosis dokter.")
     with c2:
         opt = base_option(
             title={"text": "10 Kontribusi Fitur Terbesar", "left": "center",
@@ -1147,7 +1346,7 @@ def section_prediction():
                               for v in top.values]}],
         )
         echart(opt, height=400, js="option.animationDelay = (i) => i * 80;")
-        st.caption(f"Kontribusi = {method}. Nilai positif menaikkan peluang Malignant.")
+        localized_caption(f"Kontribusi = {method}. Nilai positif menaikkan peluang Malignant.")
 
 def page_model():
     hero(
@@ -1159,9 +1358,11 @@ def page_model():
     )
 
     tab_feature, tab_perf, tab_pred = st.tabs([
-    "🧩 Feature Selection",
-    "📈 Performa Model",
-    "🔮 Prediksi"
+        translate(label) for label in [
+            "🧩 Feature Selection",
+            "📈 Performa Model",
+            "🔮 Prediksi",
+        ]
     ])
 
     with tab_feature:
@@ -1180,3 +1381,5 @@ elif page.endswith("Visualisasi"):
     page_visualisasi()
 else:
     page_model()
+
+translate_pending_texts()
