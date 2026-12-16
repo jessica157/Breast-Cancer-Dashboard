@@ -226,8 +226,8 @@ button, input, select, textarea {{
 [data-testid="stSidebar"] [data-testid="stBaseButton-secondary"],
 [data-testid="stSidebar"] [data-testid="stBaseButton-primary"] {{
     width: 100%;
-    justify-content: flex-start;
-    text-align: left;
+    justify-content: flex-start !important;
+    text-align: left !important;
     border: none;
     border-left: 4px solid transparent;
     border-radius: 15px;
@@ -254,9 +254,31 @@ button, input, select, textarea {{
     color: #FFFFFF;
     font-size: 1rem;
     margin: 0;
+    text-align: left !important;
 }}
 [data-testid="stSidebar"] [data-testid="stBaseButton-primary"] p {{
     font-weight: 800;
+}}
+
+.ai-declaration {{
+    background: rgba(255, 255, 255, .08);
+    border-left: 3px solid #F4B7CC;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-top: 12px;
+}}
+
+.ai-declaration strong {{
+    color: #FFFFFF;
+    font-size: .78rem;
+}}
+
+.ai-declaration p {{
+    color: #E9C8D5;
+    font-size: .72rem;
+    line-height: 1.55;
+    margin: 6px 0 0;
+    text-align: justify;
 }}
 
 /* Sidebar divider */
@@ -446,6 +468,15 @@ with st.sidebar:
             type="primary" if st.session_state.page == key else "secondary",
             on_click=set_page, args=(key,),
         )
+
+    st.markdown(
+        '<div class="ai-declaration"><strong>DEKLARASI AI</strong>'
+        '<p>Pengembangan dashboard ini menggunakan bantuan AI, khususnya untuk debugging '
+        'dan mempercantik tampilan website. Ide dasar dan analisis dikerjakan oleh manusia. '
+        'Seluruh penggunaan AI berada di bawah pengawasan dan tanggung jawab manusia; '
+        'hasil AI tidak langsung digunakan secara keseluruhan.</p></div>',
+        unsafe_allow_html=True,
+    )
 
     st.divider()
     st.caption("Final Project Data Mining")
