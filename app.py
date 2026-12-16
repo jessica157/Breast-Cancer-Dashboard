@@ -49,7 +49,6 @@ class DeepLTranslationError(RuntimeError):
 @st.cache_data(ttl=86400, max_entries=2048, show_spinner=False)
 def _deepl_translate_batch(texts, api_key, with_html):
     payload = {
-        "auth_key": api_key,
         "text": texts,
         "target_lang": "EN",
     }
@@ -59,7 +58,10 @@ def _deepl_translate_batch(texts, api_key, with_html):
     request = Request(
         "https://api-free.deepl.com/v2/translate",
         data=urlencode(payload, doseq=True).encode("utf-8"),
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers={
+            "Authorization": f"DeepL-Auth-Key {api_key}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
         method="POST",
     )
     try:
